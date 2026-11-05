@@ -4,13 +4,43 @@ import ActionButton from "@/components/ui/ActionButton";
 import StatusBanner from "@/components/ui/StatusBanner";
 import { theme } from "@/constants/theme";
 import useSosRequest from "@/utils/useSosRequest";
+import { isClosedSos } from "@/utils/sos";
 
 const { ActivityIndicator, Alert, Linking, Platform, ScrollView, StyleSheet, Text } = RN;
 const View: any = (RN as any).View || Text;
 
 export default function EmergencySosScreen({ navigation }: any) {
-  const { phase, receipt, errorMessage, locationDenied, uncertain, send, checkReceipt } = useSosRequest();
+  const { phase, receipt, errorMessage, locationDenied, uncertain, send, checkReceipt, cancelAlert, cancelling, resetClosedReceipt } = useSosRequest();
   const confirmationOpen = useRef(false);
+  const closed = isClosedSos(receipt);
+
+  const confirmCancel = () => {
+    if (confirmationOpen.current || !receipt || closed || cancelling) return;
+    const alertId = receipt.id;
+    confirmationOpen.current = true;
+    if (Platform.OS === 'web') {
+      try {
+        if (
+          typeof window !== 'undefined' &&
+          window.confirm('Cancel this emergency distress beacon?')
+        ) {
+          void cancelAlert(alertId);
+        }
+      } finally {
+        confirmationOpen.current = false;
+      }
+      return;
+    }
+    Alert.alert(
+      'Cancel Emergency Distress Beacon?',
+      'Only cancel if you no longer need assistance for this incident.',
+      [
+        { text: 'Keep Active', style: 'cancel', onPress: () => { confirmationOpen.current = false; } },
+        { text: 'Cancel SOS', style: 'destructive', onPress: () => { confirmationOpen.current = false; void cancelAlert(alertId); } },
+      ],
+      { cancelable: true, onDismiss: () => { confirmationOpen.current = false; } }
+    );
+  };
 
   const confirmSend = () => {
     if (confirmationOpen.current || (phase !== "ready" && phase !== "error")) return;
@@ -52,7 +82,7 @@ export default function EmergencySosScreen({ navigation }: any) {
         <View style={styles.pulseDot} />
         <Text style={styles.telemetryText}>
           {phase === "recorded"
-            ? "✓ BEACON TRANSMITTED"
+            ? closed ? "✓ INCIDENT CLOSED" : "✓ BEACON RECORDED"
             : phase === "locating"
             ? "🛰️ ACQUIRING GPS LOCK..."
             : "🟢 GPS LOCKED • READY"}
@@ -131,9 +161,12 @@ export default function EmergencySosScreen({ navigation }: any) {
             <Text style={styles.successCheckText}>✓</Text>
           </View>
 
-          <Text style={styles.title} accessibilityRole="header">Distress Beacon Recorded</Text>
+          <Text style={styles.title} accessibilityRole="header">
+            {receipt.alertStatus === 'RESOLVED' ? 'Distress Incident Resolved'
+              : receipt.alertStatus === 'CANCELLED' ? 'Distress Beacon Cancelled' : 'Distress Beacon Recorded'}
+          </Text>
           <Text style={styles.subtitle}>
-            {receipt.alreadyActive
+            {closed ? 'The operations server confirmed the incident is closed.' : receipt.alreadyActive
               ? "Active distress record retrieved from operations server."
               : "Vessel position confirmed on maritime operations manifest."}
           </Text>
@@ -155,18 +188,43 @@ export default function EmergencySosScreen({ navigation }: any) {
               <Text style={styles.receiptValue}>
                 {receipt.location
                   ? `${receipt.location.latitude.toFixed(3)}°, ${receipt.location.longitude.toFixed(3)}°`
-                  : "GPS Position Saved"}
+                  : "Unknown"}
               </Text>
             </View>
           </View>
 
-          {/* High visibility reminder */}
-          <View style={styles.radioBox}>
-            <Text style={styles.radioTitle}>MAINTAIN RADIO WATCH: VHF CH 16</Text>
-            <Text style={styles.radioBody}>Keep continuous watch on VHF 16 and prepare flares or horn signaling.</Text>
-          </View>
+          {/* Responder Live Status Progression */}
+          {!closed && (receipt.alertStatus === 'ACKNOWLEDGED' || receipt.dispatchRecorded) ? (
+            <View style={[styles.radioBox, { borderColor: '#10B981', backgroundColor: '#064E3B' }]}>
+              <View style={styles.radioHeaderRow}>
+                <Text style={styles.radioIcon}>⚡</Text>
+                <Text style={[styles.radioTitle, { color: '#34D399' }]}>
+                  {receipt.dispatchRecorded ? 'COAST GUARD DISPATCH RECORDED' : 'COAST GUARD ACKNOWLEDGED'}
+                </Text>
+              </View>
+              <Text style={[styles.radioBody, { color: '#D1FAE5' }]}>
+                {receipt.dispatchRecorded
+                  ? 'An operator recorded a rescue dispatch for this incident. Stand by on VHF 16.'
+                  : 'Coastal Operations has acknowledged your beacon. Stand by on VHF 16.'}
+              </Text>
+            </View>
+          ) : !closed ? (
+            <View style={styles.radioBox}>
+              <Text style={styles.radioTitle}>MAINTAIN RADIO WATCH: VHF CH 16</Text>
+              <Text style={styles.radioBody}>Keep continuous watch on VHF 16 and prepare flares or horn signaling.</Text>
+            </View>
+          ) : null}
+
+          {errorMessage && <StatusBanner tone="error" title="SOS update unconfirmed" message={errorMessage} />}
 
           <View style={styles.actionsContainer}>
+            <ActionButton
+              label={closed ? "Return to SOS screen" : "Cancel SOS Beacon (False Alarm)"}
+              variant="secondary"
+              onPress={closed ? resetClosedReceipt : confirmCancel}
+              loading={cancelling}
+              style={styles.secondaryAction}
+            />
             <ActionButton
               label="Back to home"
               onPress={() => navigation.goBack()}
